@@ -1,0 +1,42 @@
+{
+  "session_id": "midnight_perimeter_breach",
+  "description": "Emergency after-hours scenario testing perimeter intrusion, unknown vehicle, and drone altitude anomaly.",
+  "frames": [
+    {
+      "frame_id": "emg_001",
+      "telemetry": {
+        "timestamp": "23:40",
+        "zone": "perimeter",
+        "latitude": 18.5214,
+        "longitude": 73.8579,
+        "altitude_m": 16.0,
+        "drone_status": "patrolling"
+      },
+      "frame_description": "Black sedan parked with headlights off outside the perimeter fence."
+    },
+    {
+      "frame_id": "emg_002",
+      "telemetry": {
+        "timestamp": "23:45",
+        "zone": "main_gate",
+        "latitude": 18.5204,
+        "longitude": 73.8567,
+        "altitude_m": 14.0,
+        "drone_status": "hovering"
+      },
+      "frame_description": "Person climbing near the main gate carrying a flashlight."
+    },
+    {
+      "frame_id": "emg_003",
+      "telemetry": {
+        "timestamp": "23:47",
+        "zone": "main_gate",
+        "latitude": 18.5204,
+        "longitude": 73.8567,
+        "altitude_m": 135.0,
+        "drone_status": "hovering"
+      },
+      "frame_description": "Person still loitering near main gate while drone climbed above safe ceiling due to wind gust."
+    }
+  ]
+}

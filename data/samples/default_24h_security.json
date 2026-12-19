@@ -1,0 +1,102 @@
+{
+  "session_id": "daily_property_patrol",
+  "description": "24-hour docked drone security patrol covering routine deliveries, repeat Blue Ford F150 entry, and midnight gate loitering.",
+  "frames": [
+    {
+      "frame_id": "frame_001",
+      "telemetry": {
+        "timestamp": "08:15",
+        "zone": "main_gate",
+        "latitude": 18.5204,
+        "longitude": 73.8567,
+        "altitude_m": 10.0,
+        "drone_status": "docked"
+      },
+      "frame_description": "Clear driveway and closed main gate, no vehicles or people present."
+    },
+    {
+      "frame_id": "frame_002",
+      "telemetry": {
+        "timestamp": "09:30",
+        "zone": "main_gate",
+        "latitude": 18.5205,
+        "longitude": 73.8568,
+        "altitude_m": 14.0,
+        "drone_status": "patrolling"
+      },
+      "frame_description": "White delivery van stopped briefly at main gate and courier dropped a cardboard package."
+    },
+    {
+      "frame_id": "frame_003",
+      "telemetry": {
+        "timestamp": "12:00",
+        "zone": "garage",
+        "latitude": 18.5209,
+        "longitude": 73.8571,
+        "altitude_m": 12.0,
+        "drone_status": "hovering"
+      },
+      "frame_description": "Blue Ford F150 pickup truck spotted entering driveway and parking near garage."
+    },
+    {
+      "frame_id": "frame_004",
+      "telemetry": {
+        "timestamp": "14:10",
+        "zone": "main_gate",
+        "latitude": 18.5204,
+        "longitude": 73.8567,
+        "altitude_m": 10.0,
+        "drone_status": "docked"
+      },
+      "frame_description": "A person in a bright safety vest walking along the main gate checking the mailbox during daytime."
+    },
+    {
+      "frame_id": "frame_005",
+      "telemetry": {
+        "timestamp": "17:45",
+        "zone": "driveway",
+        "latitude": 18.5207,
+        "longitude": 73.8569,
+        "altitude_m": 15.0,
+        "drone_status": "patrolling"
+      },
+      "frame_description": "Blue Ford F150 pickup truck entered the property again and drove toward the garage."
+    },
+    {
+      "frame_id": "frame_006",
+      "telemetry": {
+        "timestamp": "21:20",
+        "zone": "backyard",
+        "latitude": 18.5211,
+        "longitude": 73.8574,
+        "altitude_m": 18.0,
+        "drone_status": "patrolling"
+      },
+      "frame_description": "Stray dog crossing the backyard lawn, perimeter fence intact."
+    },
+    {
+      "frame_id": "frame_007",
+      "telemetry": {
+        "timestamp": "00:01",
+        "zone": "main_gate",
+        "latitude": 18.5204,
+        "longitude": 73.8567,
+        "altitude_m": 12.0,
+        "drone_status": "hovering"
+      },
+      "frame_description": "Unknown person in dark hoodie loitering near main gate at midnight."
+    },
+    {
+      "frame_id": "frame_008",
+      "telemetry": {
+        "timestamp": "00:03",
+        "zone": "main_gate",
+        "latitude": 18.5204,
+        "longitude": 73.8567,
+        "altitude_m": 11.5,
+        "drone_status": "hovering"
+      },
+      "frame_description": "Same person still loitering near the main gate lock and looking toward the garage."
+    }
+  ]
+}
