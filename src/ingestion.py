@@ -168,6 +168,73 @@ def extract_video_keyframes(
     return frames
 
 
+def capture_stream_frames(
+    source: str | int,
+    session_id: str = "live_stream",
+    num_frames: int = 3,
+    interval_sec: float = 1.5,
+    zone: str = "auto_detect",
+    altitude_m: float = 12.0,
+    tz_name: str = "Asia/Kolkata",
+) -> list[FrameInput]:
+    """Capture frames from a webcam index (e.g. 0) or RTSP/HTTP security camera URL."""
+    import time
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    resolved_src: str | int = int(source) if isinstance(source, str) and source.strip().isdigit() else source
+    cap = cv2.VideoCapture(resolved_src)
+    # On Windows, fallback to DirectShow or Media Foundation for laptop webcams
+    if not cap.isOpened() and isinstance(resolved_src, int):
+        cap.release()
+        for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF):
+            cap = cv2.VideoCapture(resolved_src, backend)
+            if cap.isOpened():
+                break
+            cap.release()
+    if not cap.isOpened():
+        return []
+
+    frames: list[FrameInput] = []
+    try:
+        for idx in range(1, max(1, num_frames) + 1):
+            ret, bgr = cap.read()
+            if not ret:
+                break
+            ok, enc = cv2.imencode(".jpg", bgr)
+            if ok:
+                ts = datetime.now(ZoneInfo(tz_name)).strftime("%H:%M:%S")
+                z_norm = normalize_zone(zone)
+                hint = (
+                    f"Live camera frame {idx} captured at {ts}."
+                    + (
+                        " Identify the actual scene/location from the image instead of assuming main gate."
+                        if z_norm == "auto_detect"
+                        else ""
+                    )
+                )
+                frames.append(
+                    FrameInput(
+                        frame_id=f"live_{idx:03d}",
+                        session_id=session_id,
+                        telemetry=TelemetryFrame(
+                            timestamp=ts,
+                            zone=z_norm,
+                            altitude_m=altitude_m,
+                            drone_status="patrolling",
+                        ),
+                        frame_description=hint,
+                        image_bytes=enc.tobytes(),
+                        source_type="video",
+                    )
+                )
+            if idx < num_frames:
+                time.sleep(max(0.1, interval_sec))
+    finally:
+        cap.release()
+    return frames
+
+
 def _split_hhmm(hhmm: str) -> tuple[int, int]:
     """Parse HH:MM string safely into (hour, minute)."""
     parts = hhmm.strip().split(":")

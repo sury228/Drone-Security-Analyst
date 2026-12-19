@@ -42,6 +42,8 @@ class AppConfig:
     night_end_hour: int = 5
     loiter_dwell_threshold: int = 2
     max_safe_altitude_m: float = 120.0
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
 
     @property
     def has_api_key(self) -> bool:
@@ -49,6 +51,16 @@ class AppConfig:
         return bool(
             self.gemini_api_key
             and self.gemini_api_key != "your_gemini_api_key_here"
+        )
+
+    @property
+    def has_telegram(self) -> bool:
+        """Return True if Telegram bot token and chat ID are configured."""
+        return bool(
+            self.telegram_bot_token
+            and self.telegram_chat_id
+            and self.telegram_bot_token != "your_telegram_bot_token_here"
+            and self.telegram_chat_id != "your_telegram_chat_id_here"
         )
 
 
@@ -72,4 +84,6 @@ def load_config() -> AppConfig:
         app_mode=app_mode,
         sqlite_db_path=db_path,
         samples_dir=BASE_DIR / "data" / "samples",
+        telegram_bot_token=_get_setting("TELEGRAM_BOT_TOKEN", ""),
+        telegram_chat_id=_get_setting("TELEGRAM_CHAT_ID", ""),
     )

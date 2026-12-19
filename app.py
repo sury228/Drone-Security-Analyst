@@ -20,8 +20,9 @@ import streamlit as st
 
 from src.config import BASE_DIR, AppConfig, load_config
 from src.indexer import FrameIndexer
-from src.ingestion import normalize_zone, parse_hour
+from src.ingestion import capture_stream_frames, normalize_zone, parse_hour
 from src.llm_client import LLMClient
+from src.notifier import send_telegram_alert
 from src.pipeline import run_monitoring_session
 from src.qa import SecurityQA
 from src.schemas import FrameInput, TelemetryFrame
@@ -112,11 +113,12 @@ def _get_video_duration_and_frames(
             if idx % step == 0:
                 ok, enc = cv2.imencode(".jpg", bgr)
                 if ok:
-                    elapsed = int(idx / fps)
-                    t_min = base_min + (elapsed // 60)
-                    hh = (t_min // 60) % 24
-                    mm = t_min % 60
-                    ts = f"{hh:02d}:{mm:02d}"
+                    elapsed_sec = round(idx / fps, 1)
+                    if use_realtime_clock:
+                        now = datetime.now(ZoneInfo(tz_name))
+                        ts = now.strftime("%H:%M:%S")
+                    else:
+                        ts = f"{elapsed_sec:.1f}s"
                     count += 1
                     frames.append(
                         FrameInput(
@@ -128,7 +130,10 @@ def _get_video_duration_and_frames(
                                 altitude_m=altitude_m,
                                 drone_status="patrolling",
                             ),
-                            frame_description=f"Video frame {count} at t+{elapsed}s",
+                            frame_description=(
+                                f"Video frame {count} at {elapsed_sec:.1f}s of {duration_sec:.1f}s. "
+                                f"{'Identify the actual scene/location from the image (e.g., highway, road, parking lot, gate, driveway) instead of assuming main gate.' if normalize_zone(zone) == 'auto_detect' else ''}"
+                            ).strip(),
                             image_bytes=enc.tobytes(),
                             source_type="video",
                         )
@@ -210,10 +215,15 @@ def _evaluate_custom_rules(
 
             obj_match = (not target) or (target in blob)
             zone_match = (zone_req == "any") or (zone_req == f.zone.lower())
-            if start_h <= end_h:
-                time_match = start_h <= hr <= end_h
+            # Video offset timestamps like "4.0s" do not represent a clock hour, so don't filter by hour
+            if str(f.timestamp).strip().endswith("s") and ":" not in str(f.timestamp):
+                time_match = True
             else:
-                time_match = hr >= start_h or hr <= end_h
+                hr = parse_hour(f.timestamp)
+                if start_h <= end_h:
+                    time_match = start_h <= hr <= end_h
+                else:
+                    time_match = hr >= start_h or hr <= end_h
 
             if obj_match and zone_match and time_match:
                 triggered.append(
@@ -258,7 +268,12 @@ def main() -> None:
         st.header("Step 1 · Ingestion & Time")
         source = st.radio(
             "Input Source",
-            ["3 Real Examples", "Upload Video (.mp4) + Telemetry", "Upload Image (.jpg/.png)"],
+            [
+                "3 Real Examples",
+                "Upload Video (.mp4) + Telemetry",
+                "Upload Image (.jpg/.png)",
+                "Live Camera / RTSP Stream",
+            ],
         )
         time_mode = st.radio(
             "Time Mode",
@@ -303,7 +318,7 @@ def main() -> None:
         elif source == "Upload Video (.mp4) + Telemetry":
             up_vid = st.file_uploader("Upload Video", type=["mp4", "mov", "avi"])
             up_tel = st.file_uploader("Optional Telemetry JSON", type=["json"])
-            v_zone = st.selectbox("Zone", ["main_gate", "garage", "driveway", "perimeter"])
+            v_zone = st.selectbox("Zone / Location", ["auto_detect", "highway", "main_gate", "garage", "driveway", "perimeter"])
             v_alt = st.number_input("Altitude (m)", 0.0, 200.0, 14.0)
             v_start = st.text_input("Start Time (HH:MM)", value="00:00", disabled=use_rt)
             v_interval = st.slider("Sample Every (sec)", 1.0, 5.0, 2.0, 0.5)
@@ -347,9 +362,126 @@ def main() -> None:
                     else:
                         st.error("Could not decode frames from this video.")
 
+        elif source == "Live Camera / RTSP Stream":
+            cam_mode = st.radio(
+                "Camera Mode",
+                [
+                    "Real-Time Continuous YOLO Feed",
+                    "Laptop Webcam (Browser)",
+                    "Local OpenCV / RTSP URL (Burst)",
+                ],
+                horizontal=False,
+            )
+            l_zone = st.selectbox(
+                "Zone / Location",
+                ["auto_detect", "highway", "main_gate", "garage", "driveway", "perimeter"],
+            )
+            l_alt = st.number_input("Altitude (m)", 0.0, 200.0, 12.0)
+
+            if cam_mode == "Real-Time Continuous YOLO Feed":
+                rt_src = st.text_input(
+                    "Camera Source (0 for Laptop Webcam or RTSP URL)",
+                    value="0",
+                    key="rt_cam_src",
+                )
+                rt_duration = st.slider("Max Live Duration (sec)", 5, 120, 30, 5)
+                rt_target = st.text_input(
+                    "Alert Object (optional, e.g. person, truck, or any)",
+                    value="person",
+                    key="rt_alert_obj",
+                )
+                rt_cooldown = st.slider("Telegram Cooldown (sec)", 10, 120, 30, 5)
+                rt_send_tg = st.checkbox(
+                    "Auto-Send Telegram Alert on Match",
+                    value=cfg.has_telegram,
+                    disabled=not cfg.has_telegram,
+                )
+                start_rt = st.button("Start Live YOLO Detection", type="primary", use_container_width=True)
+                if start_rt:
+                    st.session_state["run_rt_yolo"] = {
+                        "source": rt_src.strip() or "0",
+                        "duration": rt_duration,
+                        "target": rt_target.strip().lower(),
+                        "cooldown": rt_cooldown,
+                        "send_tg": rt_send_tg,
+                        "zone": l_zone,
+                        "alt": float(l_alt),
+                    }
+                    st.rerun()
+
+            elif cam_mode == "Laptop Webcam (Browser)":
+                cam_snap = st.camera_input("Laptop Camera Live Preview")
+                if cam_snap and st.button("Analyze Camera Capture", type="primary", use_container_width=True):
+                    ts = datetime.now(ZoneInfo(tz_name)).strftime("%H:%M:%S")
+                    z_norm = normalize_zone(l_zone)
+                    hint = (
+                        f"Live laptop camera capture at {ts}."
+                        + (
+                            " Identify the actual scene/location from the image instead of assuming main gate."
+                            if z_norm == "auto_detect"
+                            else ""
+                        )
+                    )
+                    frame = FrameInput(
+                        frame_id="cam_001",
+                        session_id="laptop_webcam",
+                        telemetry=TelemetryFrame(
+                            timestamp=ts,
+                            zone=z_norm,
+                            altitude_m=float(l_alt),
+                            drone_status="hovering",
+                        ),
+                        frame_description=hint,
+                        image_bytes=cam_snap.getvalue(),
+                        source_type="video",
+                    )
+                    with st.spinner("Running YOLOv8n + Gemini on webcam frame..."):
+                        sid, ann, ymap = _run_step2_understanding(
+                            [frame], cfg, indexer, use_yolo, yolo_conf
+                        )
+                        st.session_state["active_session_id"] = sid
+                        st.session_state["annotated_images"] = ann
+                        st.session_state["yolo_labels"] = ymap
+                        st.session_state["video_duration_sec"] = 0.0
+                        st.session_state["qa_history"] = []
+                    st.rerun()
+            else:
+                stream_src = st.text_input(
+                    "Camera Source (0 for Laptop Webcam or RTSP/HTTP URL)",
+                    value="0",
+                    help="Use 0 for local webcam, or paste rtsp://user:pass@ip:554/stream",
+                )
+                l_count = st.slider("Frames to Capture", 1, 10, 3)
+                l_interval = st.slider("Interval (sec)", 0.5, 5.0, 1.5, 0.5)
+                if st.button("Capture & Analyze Live Stream", type="primary", use_container_width=True):
+                    with st.spinner("Connecting to live stream & running YOLOv8n + Gemini..."):
+                        live_frames = capture_stream_frames(
+                            source=stream_src.strip() or "0",
+                            session_id="live_camera_stream",
+                            num_frames=l_count,
+                            interval_sec=l_interval,
+                            zone=l_zone,
+                            altitude_m=float(l_alt),
+                            tz_name=tz_name,
+                        )
+                        if live_frames:
+                            sid, ann, ymap = _run_step2_understanding(
+                                live_frames, cfg, indexer, use_yolo, yolo_conf
+                            )
+                            st.session_state["active_session_id"] = sid
+                            st.session_state["annotated_images"] = ann
+                            st.session_state["yolo_labels"] = ymap
+                            st.session_state["video_duration_sec"] = 0.0
+                            st.session_state["qa_history"] = []
+                            st.rerun()
+                        else:
+                            st.error(
+                                "Could not open camera/RTSP stream. Try 'Laptop Webcam (Browser)' mode, check camera permissions, or verify the RTSP URL."
+                            )
+
         else:
             up_img = st.file_uploader("Upload Image", type=["jpg", "jpeg", "png"])
-            i_zone = st.selectbox("Zone", ["main_gate", "garage", "driveway", "perimeter"])
+            i_zone = st.selectbox("Zone / Location", ["auto_detect", "highway", "main_gate", "garage", "driveway", "perimeter"])
             i_alt = st.number_input("Altitude (m)", 0.0, 200.0, 12.0)
             i_time = (
                 datetime.now(ZoneInfo(tz_name)).strftime("%H:%M")
@@ -384,6 +516,109 @@ def main() -> None:
 
     # Load active session
     active_sid = str(st.session_state.get("active_session_id", "real_demo"))
+
+    # Inline Real-Time Continuous YOLOv8n Feed (only runs when explicitly started from Live tab)
+    rt_req = st.session_state.pop("run_rt_yolo", None)
+    if rt_req:
+        import time as _time
+
+        st.subheader("🔴 Live Real-Time YOLOv8n Stream")
+        status_ph = st.empty()
+        frame_ph = st.empty()
+        stop_note = st.caption("Stream auto-stops after max duration and saves detected keyframes to the index.")
+
+        raw_src = rt_req["source"]
+        resolved_src: str | int = int(raw_src) if raw_src.isdigit() else raw_src
+        cap = cv2.VideoCapture(resolved_src)
+        if not cap.isOpened() and isinstance(resolved_src, int):
+            cap.release()
+            for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF):
+                cap = cv2.VideoCapture(resolved_src, backend)
+                if cap.isOpened():
+                    break
+                cap.release()
+
+        if not cap.isOpened():
+            st.error("Could not open camera/RTSP stream. Close other apps using the camera or verify the RTSP URL.")
+        else:
+            start_t = _time.time()
+            last_tg_t = 0.0
+            captured_events: list[FrameInput] = []
+            saved_ann: dict[str, bytes] = {}
+            saved_labels: dict[str, list[str]] = {}
+            event_idx = 0
+            try:
+                while _time.time() - start_t < float(rt_req["duration"]):
+                    ok_ret, bgr = cap.read()
+                    if not ok_ret:
+                        status_ph.warning("Stream frame read ended.")
+                        break
+                    ok_enc, enc = cv2.imencode(".jpg", bgr)
+                    if not ok_enc:
+                        continue
+                    objs, ann_bytes = detect_objects_yolo(enc.tobytes(), conf_threshold=yolo_conf)
+                    lbls = [f"{o.label} ({int(o.confidence * 100)}%)" for o in objs]
+                    ts = datetime.now(ZoneInfo(tz_name)).strftime("%H:%M:%S")
+                    elapsed = _time.time() - start_t
+                    remaining = max(0, int(rt_req["duration"] - elapsed))
+
+                    frame_ph.image(ann_bytes, caption=f"LIVE @ {ts} ({tz_name}) | {remaining}s left", use_container_width=True)
+                    status_ph.info(
+                        f"**Live Detections:** {', '.join(lbls) if lbls else 'No objects detected'}"
+                    )
+
+                    target = rt_req["target"]
+                    matched_obj = any(
+                        (not target or target == "any" or target in o.label.lower())
+                        for o in objs
+                    )
+                    if matched_obj and event_idx < 10 and (
+                        event_idx == 0 or (_time.time() - start_t) >= event_idx * 2.0
+                    ):
+                        event_idx += 1
+                        fid = f"rt_{event_idx:03d}"
+                        captured_events.append(
+                            FrameInput(
+                                frame_id=fid,
+                                session_id="realtime_live_stream",
+                                telemetry=TelemetryFrame(
+                                    timestamp=ts,
+                                    zone=normalize_zone(rt_req["zone"]),
+                                    altitude_m=rt_req["alt"],
+                                    drone_status="patrolling",
+                                ),
+                                frame_description=f"Real-time YOLO detection: {', '.join(lbls)}",
+                                image_bytes=enc.tobytes(),
+                                source_type="video",
+                            )
+                        )
+                        saved_ann[fid] = ann_bytes
+                        saved_labels[fid] = lbls
+
+                    if rt_req["send_tg"] and matched_obj and (_time.time() - last_tg_t >= rt_req["cooldown"]):
+                        last_tg_t = _time.time()
+                        send_telegram_alert(
+                            cfg,
+                            f"🔴 LIVE ALERT @ {ts} ({rt_req['zone']})\nDetected: {', '.join(lbls)}",
+                            image_bytes=ann_bytes,
+                        )
+            finally:
+                cap.release()
+                stop_note.empty()
+
+            if captured_events:
+                with st.spinner("Indexing captured live events into SQLite..."):
+                    res = run_monitoring_session(captured_events, replace(cfg, app_mode="cached"), indexer=indexer)
+                    st.session_state["active_session_id"] = res.session_id
+                    st.session_state["annotated_images"] = saved_ann
+                    st.session_state["yolo_labels"] = saved_labels
+                    st.session_state["video_duration_sec"] = 0.0
+                    st.session_state["qa_history"] = []
+                active_sid = res.session_id
+                st.success(f"Live session ended. Saved {len(captured_events)} detected event frame(s).")
+            else:
+                st.info("Live session ended. No matching objects were captured.")
+
     summary = indexer.get_session_summary(active_sid)
     frames = indexer.query_frames(active_sid)
     ann_map: dict[str, bytes] = st.session_state.get("annotated_images", {})
@@ -411,7 +646,16 @@ def main() -> None:
     )
 
     with tab_understand:
-        st.caption("Detected objects and contextual logs from YOLOv8n + Gemini API.")
+        st.caption(
+            "Pipeline: **YOLOv8n** detects objects → **Gemini VLM** receives frame + YOLO labels + "
+            "telemetry + whole-day memory (`RollingContext`) → writes context note & stores in SQLite."
+        )
+        if summary and summary.repeat_entities:
+            repeats_str = ", ".join(
+                f"**{k.title()}** ({v}x)" for k, v in summary.repeat_entities.items()
+            )
+            st.warning(f"🔁 **Repeat Sightings Remembered Across Session:** {repeats_str}")
+
         if frames:
             cols = st.columns(min(3, len(frames)))
             for i, f in enumerate(frames):
@@ -419,9 +663,10 @@ def main() -> None:
                     if ann_map.get(f.frame_id):
                         st.image(ann_map[f.frame_id], use_container_width=True)
                     st.markdown(f"**{f.frame_id} · {f.timestamp} · `{f.zone}`**")
-                    st.caption(f.formatted_log)
+                    st.markdown(f"📝 **Context Note:** {f.formatted_log}")
                     if yolo_map.get(f.frame_id):
-                        st.caption(f"YOLO: {', '.join(yolo_map[f.frame_id])}")
+                        st.caption(f"🎯 YOLO: {', '.join(yolo_map[f.frame_id])}")
+                    st.caption(f"Objects stored: {', '.join(o.label for o in f.objects) or 'None'}")
         else:
             st.info("Upload a video/image or run the 3 real examples from the sidebar.")
 
@@ -476,10 +721,52 @@ def main() -> None:
                         f"**[{m['severity']}] {m['name']}** — `{m['frame_id']}` @ `{m['timestamp']}` "
                         f"(`{m['zone']}`): {m['message']}"
                     )
+                if cfg.has_telegram:
+                    if st.button("📨 Send Matched Alerts to Telegram (+ YOLO Photo)", type="primary"):
+                        sent = 0
+                        last_err = ""
+                        for m in matches:
+                            caption = (
+                                f"🚨 [{m['severity']}] {m['name']}\n"
+                                f"Frame: {m['frame_id']} | Time: {m['timestamp']} | Zone: {m['zone']}\n"
+                                f"{m['message']}"
+                            )
+                            ok, detail = send_telegram_alert(
+                                cfg,
+                                caption,
+                                image_bytes=ann_map.get(m["frame_id"]),
+                            )
+                            if ok:
+                                sent += 1
+                            else:
+                                last_err = detail
+                        if sent:
+                            st.success(f"Sent {sent}/{len(matches)} alert(s) to Telegram!")
+                        if last_err:
+                            st.warning(last_err)
             else:
                 st.success("No frames currently match your custom alert rules.")
         else:
             st.info("No custom alert rules added yet. Add one above whenever you want alerts.")
+
+        st.divider()
+        st.subheader("📲 Telegram Phone Alerts")
+        if cfg.has_telegram:
+            st.success("Telegram Bot Connected (`TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID` set).")
+            if st.button("Send Test Alert to Telegram"):
+                ok, detail = send_telegram_alert(
+                    cfg,
+                    "✅ Drone Security Analyst test alert — Telegram notifications are working!",
+                )
+                if ok:
+                    st.success(detail)
+                else:
+                    st.error(detail)
+        else:
+            st.caption(
+                "Add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in your `.env` file "
+                "(create a bot via `@BotFather` in Telegram) to receive instant phone alerts with YOLO photos."
+            )
 
     with tab_search:
         st.subheader("Time-Bound Frame Index & Search")
@@ -524,7 +811,7 @@ def main() -> None:
 
             filtered_by_sec = []
             for m in matched:
-                hit = _re.search(r"at t\+(\d+)s", m.description)
+                hit = _re.search(r"at (?:t\+)?(\d+(?:\.\d+)?)s", m.description)
                 if hit:
                     t_sec = float(hit.group(1))
                     if sec_range[0] <= t_sec <= sec_range[1]:
