@@ -1,0 +1,38 @@
+# Secrets & Environment Variables
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Python Artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Virtual Environments
+.venv/
+venv/
+env/
+
+# Local Databases & Runtime Cache
+*.db
+*.sqlite
+*.sqlite3
+data/drone_security.db
+data/cache/
+
+# Testing & Tooling
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# OS & IDE Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
