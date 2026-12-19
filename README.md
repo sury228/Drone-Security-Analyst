@@ -80,7 +80,4 @@ An agentic AI prototype for autonomous property monitoring via a docked security
    ```cmd
    streamlit run app.py
    ```
-
-For Streamlit Community Cloud, `packages.txt` installs the Linux OpenCV runtime
-libraries required by the headless video/image processing dependency.
 "# Drone-Security-Analyst" 
